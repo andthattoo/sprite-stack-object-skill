@@ -219,8 +219,10 @@ h2 { font-size: 15px; font-weight: 600; margin: 0; }
         <input type="range" id="turn" min="0" max="359" step="1" value="0">
         <div class="row">
           <button type="button" id="spin" aria-pressed="true">Spin</button>
+          <button type="button" id="animate" aria-pressed="true">Animate</button>
           <button type="button" id="reset">Reset</button>
         </div>
+        <p class="hint" id="animHint"></p>
       </div>
 
       <div class="field">
@@ -265,6 +267,7 @@ h2 { font-size: 15px; font-weight: 600; margin: 0; }
 //CORE-START
 var W = 24, H = 43, COUNT = 15, VIEW = 128;
 var HEIGHT = null;   // optional per-pixel height buffer (slice index + 1), filled by drawSlice for lightStack
+var ZBASE = 0;       // added to the height drawSlice writes: the slice a moving part starts at
 
 function makeSheet(w, h, count) {
   var data = new Uint8ClampedArray(w * count * h * 4);
@@ -706,6 +709,7 @@ function buildGunship(scheme) {
   var GLASS = [14, 30, 56], GLASS_HI = [44, 96, 140], HAZ = [204, 160, 40], BLACK = [12, 14, 20];
   var WHITE = [176, 186, 204], RED = [255, 52, 60], GREEN = [60, 255, 130], PORT = [140, 232, 255];
   var LAMP = [255, 248, 228], SEEK = [150, 36, 44];
+  var STROBE = [255, 244, 220], TIP_R = [255, 60, 52], TIP_G = [52, 255, 138];   // blinking lamps get colours of their own
   var RAD_A = [30, 34, 46], RAD_B = [74, 84, 108];
   var GLOW_HI = mix(GLOW, [255, 255, 255], 0.6);
   var z, k;
@@ -958,23 +962,13 @@ function buildGunship(scheme) {
   disk(25, CX, 94, 2.2, DARK, DARK);
   for (z = 24; z <= 31; z++) rectM(z, 39, 84, 40, 85, z >= 30 ? RED : METAL);
 
-  // z28-35: manned dorsal turret
+  // z28-29: turret ring. The turret itself (z30-35) is a moving part, built below.
   for (z = 28; z <= 29; z++) disk(z, CX, 66, 7.2, METAL, DARK);
-  for (z = 31; z <= 32; z++) {
-    rectM(z, 47, 68, 48, 92, DARK); rectM(z, 47, 90, 48, 92, STEEL);
-    rectM(z, 46, 68, 49, 76, METAL);
-  }
-  var BALL = [5, 5.6, 5.6, 5];
-  for (z = 30; z <= 33; z++) disk(z, CX, 66, BALL[z - 30], STEEL, z >= 32 ? STEEL : METAL);
-  disk(34, CX, 66, 3.6, STEEL, METAL);
-  disk(35, CX, 66, 2.2, GLASS_HI, GLASS_HI);
 
-  // z28-44: sensor mast with dish and strobe
+  // z28-44: sensor mast with strobe. The radar bar (z36-37) is a moving part.
   for (z = 28; z <= 33; z++) S.rect(z, 50, 30, 53, 33, METAL);
   for (z = 34; z <= 42; z++) S.rect(z, 51, 31, 52, 32, STEEL);
-  disk(36, CX, 31.5, 5.2, STEEL, METAL);
-  disk(37, CX, 31.5, 4.2, mul(STEEL, 1.15), STEEL);
-  for (z = 43; z <= 44; z++) S.rect(z, 51, 31, 52, 32, LAMP);
+  for (z = 43; z <= 44; z++) S.rect(z, 51, 31, 52, 32, STROBE);
 
   // z28-47: canted tail fins on the nacelles
   for (z = 28; z <= 47; z++) {
@@ -986,11 +980,145 @@ function buildGunship(scheme) {
     rectM(z, xa, y0 + 4, xa + 2, y0 + 5, z >= 42 ? fc : DARK);            // rudder hinge
     rectM(z, xa, y1 - 1, xa + 2, y1, STEEL);                              // leading edge
     if (z >= 46) {                                                        // tip lights
-      S.rect(z, xa, y0, xa + 2, y0 + 1, GREEN);
-      S.rect(z, SW - 3 - xa, y0, SW - 1 - xa, y0 + 1, RED);
+      S.rect(z, xa, y0, xa + 2, y0 + 1, TIP_G);
+      S.rect(z, SW - 3 - xa, y0, SW - 1 - xa, y0 + 1, TIP_R);
     }
   }
-  S.emissive = [GLOW, GLOW_HI, PORT, RED, GREEN, LAMP];
+  S.emissive = [GLOW, GLOW_HI, PORT, RED, GREEN, LAMP, STROBE, TIP_R, TIP_G];
+
+  // Moving parts: each is its own small sheet with the pivot at the slice centre.
+  // A filled circle on sheet P with the 2 px edge rule.
+  function round(P, z, c, r, fill, edge) {
+    for (var y = Math.floor(c - r); y <= Math.ceil(c + r); y++) for (var x = Math.floor(c - r); x <= Math.ceil(c + r); x++) {
+      var d = Math.sqrt((x - c) * (x - c) + (y - c) * (y - c));
+      if (d <= r) P.set(z, x, y, d > r - 2 ? edge : fill);
+    }
+  }
+  // dorsal turret: 58 x 58, 6 slices, barrels toward +y. It sweeps from side to side.
+  var T = makeSheet(58, 58, 6), TC = 28.5, BALL = [5, 5.6, 5.6, 5];
+  for (z = 1; z <= 2; z++) {
+    T.rect(z, 24, 31, 25, 55, DARK); T.rect(z, 32, 31, 33, 55, DARK);
+    T.rect(z, 24, 53, 25, 55, STEEL); T.rect(z, 32, 53, 33, 55, STEEL);
+    T.rect(z, 23, 31, 26, 39, METAL); T.rect(z, 31, 31, 34, 39, METAL);
+  }
+  for (z = 0; z <= 3; z++) round(T, z, TC, BALL[z], STEEL, z >= 2 ? STEEL : METAL);
+  round(T, 4, TC, 3.6, STEEL, METAL);
+  round(T, 5, TC, 2.2, GLASS_HI, GLASS_HI);
+  // radar bar: 16 x 16, 2 slices. It turns once every 3 seconds.
+  var D = makeSheet(16, 16, 2);
+  D.rect(0, 2, 5, 13, 10, METAL); D.rect(0, 2, 5, 13, 6, DARK);
+  D.rect(1, 2, 6, 13, 9, STEEL); D.rect(1, 2, 8, 13, 9, mul(STEEL, 1.15)); D.rect(1, 2, 6, 3, 9, ACC); D.rect(1, 12, 6, 13, 9, ACC);
+  S.parts = [
+    { sheet: T, w: 58, h: 58, count: 6, at: [CX, 66], z: 30, turn: function (t) { return Math.sin(t * Math.PI / 3) * 1.2; } },
+    { sheet: D, w: 16, h: 16, count: 2, at: [CX, 31.5], z: 36, turn: function (t) { return t * Math.PI * 2 / 3; } }
+  ];
+  S.blink = [
+    { c: STROBE, off: [86, 84, 80], period: 1.5, on: 0.12 },
+    { c: TIP_R, off: [70, 26, 28], period: 1, on: 0.5 },
+    { c: TIP_G, off: [24, 64, 40], period: 1, on: 0.5, phase: 0.5 }
+  ];
+  S.bob = function (t) { return 1.5 - 1.5 * Math.cos(t * Math.PI * 2 / 3); };   // hovers 0 to 3 px up
+  S.loop = 6;
+  return S;
+}
+
+// Strider walker: 44 x 44 slices. The front is the bottom edge of each slice (+y).
+// The body sheet is the legs and pelvis, 14 slices, redrawn for each of 8 walk frames (112 small slices in all).
+// The torso is one moving part of 16 slices, drawn once: it bounces with the steps and scans from side to side.
+// Redrawing the whole walker per frame would take 8 x 30 slices; this takes 8 x 14 + 16.
+function buildWalker(scheme) {
+  var SW = 44, N = 14, FR = 8, CX = 21.5;
+  var HULL = scheme.b, ACC = scheme.a, GLOW = scheme.glow;
+  function mul(c, f) { return [Math.min(255, c[0] * f), Math.min(255, c[1] * f), Math.min(255, c[2] * f)]; }
+  var DARK = [24, 27, 36], METAL = [70, 78, 96], STEEL = [118, 130, 152], BLACK = [14, 16, 22];
+  var GLASS = [18, 40, 66], GLASS_HI = [58, 118, 160], LAMP = [255, 244, 214], BEACON = [255, 70, 60];
+  var z, x, y;
+
+  function legs(f) {
+    var S = makeSheet(SW, SW, N);
+    var ph = f / FR * Math.PI * 2;
+    [-1, 1].forEach(function (side) {
+      var p = side < 0 ? ph : ph + Math.PI;
+      var oy = Math.round(7 * Math.sin(p)), up = Math.max(0, Math.round(3 * Math.cos(p)));   // the foot swings forward in the air
+      var cx = CX + side * 10, fy = CX + oy, ky = CX + oy * 0.4 - 5;                          // knee sits behind: a reverse joint
+      for (var z = 0; z < N; z++) {
+        var zf = z - up;
+        if (zf >= 0 && zf <= 2) {                                                             // foot pad, toe forward
+          S.rr(z, Math.floor(cx - 3.5), Math.round(fy - 5), Math.ceil(cx + 3.5) - 1, Math.round(fy + 7), 2, zf === 2 ? METAL : DARK);
+          if (zf === 2) S.rect(z, Math.floor(cx - 1.5), Math.round(fy + 4), Math.ceil(cx + 1.5) - 1, Math.round(fy + 5), ACC);
+        }
+        if (zf >= 3 && z <= 8) {                                                              // shin, foot to knee
+          var u = (z - 3 - up) / Math.max(1, 5 - up), sy = Math.round(fy + (ky - fy) * u);
+          S.rect(z, Math.floor(cx - 1.5), sy - 2, Math.ceil(cx + 1.5) - 1, sy + 1, z % 3 === 0 ? STEEL : METAL);
+        }
+        if (z >= 8 && z <= 12) {                                                              // thigh, knee to hip
+          var v = (z - 8) / 4, ty = Math.round(ky + (CX - ky) * v);
+          S.rect(z, Math.floor(cx - 2.5), ty - 3, Math.ceil(cx + 2.5) - 1, ty + 2, mul(HULL, 0.6 + 0.08 * (z - 8)));
+          if (z === 8) S.rect(z, Math.floor(cx - 2.5), ty - 3, Math.ceil(cx + 2.5) - 1, ty + 2, STEEL);   // knee cap
+        }
+      }
+    });
+    for (var z = 10; z <= 13; z++) {                                                          // pelvis and hip joints
+      S.rr(z, 8, 17, 35, 26, 2, z === 13 ? METAL : DARK);
+      if (z >= 11) { S.rect(z, 8, 19, 9, 24, STEEL); S.rect(z, 34, 19, 35, 24, STEEL); }
+    }
+    return S;
+  }
+  var frames = [], f;
+  for (f = 0; f < FR; f++) frames.push(legs(f));
+  var S = frames[0];
+  S.frames = frames; S.fps = 8;
+
+  // torso: 36 x 36, 16 slices, pivot at the centre (17.5, 17.5)
+  var P = makeSheet(36, 36, 16);
+  function shell(z, x0, y0, x1, y1, r, fill, edge) {                                          // chamfered box with a 2 px edge
+    for (var y = y0; y <= y1; y++) for (var x = x0; x <= x1; x++) {
+      var dx = Math.min(x - x0, x1 - x), dy = Math.min(y - y0, y1 - y);
+      if (dx + dy < r) continue;
+      var e = dx < 2 || dy < 2 || dx + dy < r + 2;
+      P.set(z, x, y, (e && edge(x, y)) || fill(x, y));
+    }
+  }
+  for (z = 0; z <= 1; z++) shell(z, 12, 12, 23, 23, 3, function () { return DARK; }, function () { return BLACK; });   // turntable
+  for (z = 2; z <= 9; z++) {
+    (function (z) {
+      var t = (z - 2) / 7, side = mul(HULL, 0.5 + 0.4 * t);
+      shell(z, 7, 5, 28, 30, 4, function () { return mul(HULL, 0.7 + 0.3 * t); }, function (x, y) {
+        if (y >= 29 && z >= 5 && z <= 7) return (x >= 17 && x <= 18) ? side : z === 7 ? GLASS_HI : GLASS;   // cockpit glass
+        if (y >= 29 && z >= 2 && z <= 3 && x >= 15 && x <= 20) return LAMP;                                  // searchlight
+        if (y <= 6 && z >= 4 && z <= 7) return (z % 2) ? DARK : METAL;                                       // rear vents
+        if (z === 8) return ACC;                                                                             // livery line
+        if (z === 9) return mul(HULL, 1.1);
+        return side;
+      });
+    })(z);
+  }
+  for (z = 3; z <= 8; z++) {                                                                  // arm pods and guns
+    P.rect(z, 2, 12, 6, 23, z === 8 ? STEEL : METAL); P.rect(z, 29, 12, 33, 23, z === 8 ? STEEL : METAL);
+    if (z >= 5 && z <= 6) {
+      P.rect(z, 3, 24, 4, 35, DARK); P.rect(z, 31, 24, 32, 35, DARK);
+      P.rect(z, 3, 34, 4, 35, STEEL); P.rect(z, 31, 34, 32, 35, STEEL);
+    }
+  }
+  for (z = 10; z <= 11; z++) {
+    shell(z, 9, 7, 26, 27, 3, function (x, y) {
+      if (z === 11 && y >= 10 && y <= 15 && x >= 14 && x <= 21) return DARK;                  // hatch
+      if (z === 11 && y >= 20 && y <= 23) return ACC;
+      return mul(HULL, z === 11 ? 1.1 : 0.96);
+    }, function () { return mul(HULL, z === 11 ? 1.2 : 0.8); });
+  }
+  for (z = 12; z <= 14; z++) P.rect(z, 11, 9, 12, 10, STEEL);                                 // antenna with a beacon
+  P.rect(15, 11, 9, 12, 10, BEACON);
+  P.emissive = [LAMP, BEACON];
+
+  S.parts = [{
+    sheet: P, w: 36, h: 36, count: 16, at: [CX, CX], z: 14,
+    turn: function (t) { return Math.sin(t * Math.PI / 2) * 0.7; },                           // scans left and right over 4 s
+    lift: function (t) { return Math.cos(t * Math.PI * 4) > 0 ? 0 : -1; }                     // dips as each foot lands
+  }];
+  S.blink = [{ c: BEACON, off: [74, 30, 30], period: 1, on: 0.25 }];
+  S.emissive = [];
+  S.loop = 4;
   return S;
 }
 
@@ -1016,9 +1144,9 @@ function drawSlice(buf, sheet, z, px, py, turn, squash, lift, flat) {
   var cos = Math.cos(turn), sin = Math.sin(turn);
   var hw = Math.floor(W / 2), hh = Math.floor(H / 2);
   var R = sheet.rad ? sheet.rad[z] : Math.ceil(Math.sqrt(W * W + H * H) / 2) + 1;
-  var cy = py - lift;
+  var cy = py - lift, data = sheet.data, sw = sheet.width;   // locals: the loop must not look these up per pixel
   var y0 = Math.max(0, Math.floor(cy - R * squash)), y1 = Math.min(VIEW - 1, Math.ceil(cy + R * squash));
-  var x0 = Math.max(0, px - R), x1 = Math.min(VIEW - 1, px + R);
+  var x0 = Math.max(0, Math.floor(px - R)), x1 = Math.min(VIEW - 1, Math.ceil(px + R));
   for (var y = y0; y <= y1; y++) {
     var ey = (y + 0.5 - cy) / squash;
     for (var x = x0; x <= x1; x++) {
@@ -1026,22 +1154,84 @@ function drawSlice(buf, sheet, z, px, py, turn, squash, lift, flat) {
       var sx = Math.floor(ex * cos + ey * sin + hw);
       var sy = Math.floor(-ex * sin + ey * cos + hh);
       if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
-      var si = (sy * sheet.width + z * W + sx) * 4;
-      if (sheet.data[si + 3] === 0) continue;
+      var si = (sy * sw + z * W + sx) * 4;
+      if (data[si + 3] === 0) continue;
       var di = (y * VIEW + x) * 4;
       if (flat) {
         if (buf[di + 3] === 0) { buf[di] = flat[0]; buf[di + 1] = flat[1]; buf[di + 2] = flat[2]; buf[di + 3] = flat[3]; }
       } else {
-        buf[di] = sheet.data[si]; buf[di + 1] = sheet.data[si + 1]; buf[di + 2] = sheet.data[si + 2]; buf[di + 3] = 255;
-        if (HEIGHT) HEIGHT[y * VIEW + x] = z + 1;
+        buf[di] = data[si]; buf[di + 1] = data[si + 1]; buf[di + 2] = data[si + 2]; buf[di + 3] = 255;
+        if (HEIGHT) HEIGHT[y * VIEW + x] = z + 1 + ZBASE;
       }
     }
   }
 }
 
-function drawStack(buf, sheet, px, py, turn, squash, spacing) {
-  for (var z = 0; z < COUNT; z++) {
-    drawSlice(buf, sheet, z, px, py, turn, squash, Math.round(z * spacing), null);
+// Animation. The sheet a build function returns may carry any of these:
+//   frames, fps   [sheet, sheet1, ...] with the sheet itself first: whole redrawn sheets shown in turn (legs, wings)
+//   parts         [{ sheet, w, h, count, at: [x, y], z, turn(t), move(t), lift(t) }]: smaller stacks that ride on this one.
+//                 at is where the part's centre sits in this sheet's slice coordinates, z the slice it starts at.
+//                 turn is radians relative to the body, move is [dx, dy] in slice px, lift is whole slices.
+//   blink         [{ c, off, period, on, phase }]: lamp colour c shows as colour off outside its on-time
+//   bob(t)        px the whole object rises; the ground shadow stays put
+//   loop          seconds after which everything repeats
+// t is seconds. With none of these set, drawStack draws exactly what it drew before.
+function frameOf(s, t) { return s.frames ? s.frames[Math.floor(t * (s.fps || 8) + 1e-6) % s.frames.length] : s; }
+function isAnimated(s) { return !!(s.frames || s.parts || s.blink || s.bob); }
+
+// Call once per built sheet: measures every frame and part, and gathers the parts' lamp colours.
+function prepareSheet(sheet, w, h, count) {
+  var em = (sheet.emissive || []).slice();
+  (sheet.frames || [sheet]).forEach(function (f) { measureSheet(f, w, h, count); });
+  (sheet.parts || []).forEach(function (p) {
+    (p.sheet.frames || [p.sheet]).forEach(function (f) { measureSheet(f, p.w, p.h, p.count); });
+    em = em.concat(p.sheet.emissive || []);
+  });
+  sheet.emissive = em; sheet.emSet = null;
+  return sheet;
+}
+
+// Slices are drawn bottom to top across the body and its parts together, so a part is covered by whatever is above it.
+function drawStack(buf, sheet, px, py, turn, squash, spacing, t) {
+  t = t || 0;
+  var body = frameOf(sheet, t), parts = sheet.parts || [], live = [], top = COUNT, n, z;
+  var cos = Math.cos(turn), sin = Math.sin(turn), bw = W, bh = H, hw = Math.floor(W / 2), hh = Math.floor(H / 2);
+  if (sheet.bob) py -= Math.round(sheet.bob(t));
+  for (n = 0; n < parts.length; n++) {
+    var p = parts[n], m = p.move ? p.move(t) : [0, 0];
+    var dx = p.at[0] + m[0] + 0.5 - hw, dy = p.at[1] + m[1] + 0.5 - hh;
+    var L = { p: p, sheet: frameOf(p.sheet, t), x: px + dx * cos - dy * sin, y: py + (dx * sin + dy * cos) * squash,
+              turn: turn + (p.turn ? p.turn(t) : 0), z: p.z + (p.lift ? Math.round(p.lift(t)) : 0) };
+    live.push(L);
+    top = Math.max(top, L.z + p.count);
+  }
+  for (z = 0; z < top; z++) {
+    var lift = Math.round(z * spacing);
+    if (z < COUNT) drawSlice(buf, body, z, px, py, turn, squash, lift, null);
+    for (n = 0; n < live.length; n++) {
+      var q = live[n], zi = z - q.z;
+      if (zi < 0 || zi >= q.p.count) continue;
+      W = q.p.w; H = q.p.h; ZBASE = q.z;
+      drawSlice(buf, q.sheet, zi, q.x, q.y, q.turn, squash, lift, null);
+      W = bw; H = bh; ZBASE = 0;
+    }
+  }
+}
+
+// Switches blinking lamps off for this frame. Run it after drawStack and before lightStack, so an unlit lamp casts no halo.
+function blinkStack(buf, sheet, t) {
+  var list = sheet.blink || [], map = null, n;
+  for (n = 0; n < list.length; n++) {
+    var b = list[n], ph = ((t / b.period + (b.phase || 0)) % 1 + 1) % 1;
+    if (ph < (b.on === undefined ? 0.5 : b.on)) continue;
+    var c = new Uint8ClampedArray(3); c[0] = b.c[0]; c[1] = b.c[1]; c[2] = b.c[2];   // round the way the sheet does
+    (map = map || {})[c[0] << 16 | c[1] << 8 | c[2]] = b.off;
+  }
+  if (!map) return;
+  for (var i = 0; i < buf.length; i += 4) {
+    if (buf[i + 3] !== 255) continue;
+    var o = map[buf[i] << 16 | buf[i + 1] << 8 | buf[i + 2]];
+    if (o) { buf[i] = o[0]; buf[i + 1] = o[1]; buf[i + 2] = o[2]; }
   }
 }
 
@@ -1148,6 +1338,16 @@ var OBJECTS = [
       {name: "Gunmetal and violet", a: [150,110,255], b: [58,62,80], glow: [190,130,255]},
       {name: "Deep teal and amber", a: [240,170,50], b: [30,60,68], glow: [60,240,210]}]},
   {
+    id: "walker", name: "Walker", w: 44, h: 44, count: 14, view: 128, pos: [64, 100],
+    maxSpacing: 2, shadowSlice: 1, sheetScale: 2, lightScale: 1, build: buildWalker, paintLabel: "Livery",
+    note: "The walker faces down in the sheet. The sheet shows walk frame 1 of 8; the torso is a separate part.",
+    paints: [
+      { name: "Sand and orange", a: [236, 128, 44], b: [176, 164, 136], glow: [255, 214, 140] },
+      { name: "Slate and cyan", a: [70, 220, 240], b: [78, 88, 108], glow: [160, 230, 255] },
+      { name: "Olive and yellow", a: [240, 204, 60], b: [98, 110, 84], glow: [255, 220, 150] }
+    ]
+  },
+  {
     id: "apartment", name: "Apartment", w: 36, h: 36, count: 56, view: 160, pos: [80, 136],
     maxSpacing: 2, shadowSlice: 0, sheetScale: 2, build: buildApartment, paintLabel: "Neon",
     note: "The front of the building is the bottom edge of each slice.",
@@ -1170,9 +1370,9 @@ var OBJECTS = [
   }
 ];
 
-var state = { obj: 0, turn: 0, squash: 0.75, spacing: 1, outline: true, spin: true, paint: 0, light: true, lightDir: 315 };
+var state = { obj: 0, turn: 0, squash: 0.75, spacing: 1, outline: true, spin: true, animate: true, time: 0, paint: 0, light: true, lightDir: 315 };
 var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-if (reduceMotion) { state.spin = false; state.turn = 35; }
+if (reduceMotion) { state.spin = false; state.animate = false; state.turn = 35; }
 
 var $ = function (id) { return document.getElementById(id); };
 var view = $("view"), vctx = view.getContext("2d");
@@ -1180,7 +1380,7 @@ var sheetCanvas = $("sheet"), sctx = sheetCanvas.getContext("2d");
 var frame = null, sheet = null, obj = null, heightBuf = null;
 
 function paintSheet() {
-  sheet = measureSheet(obj.build(obj.paints[state.paint]), obj.w, obj.h, obj.count);
+  sheet = prepareSheet(obj.build(obj.paints[state.paint]), obj.w, obj.h, obj.count);
   var img = sctx.createImageData(sheet.width, sheet.height);
   img.data.set(sheet.data);
   sctx.putImageData(img, 0, 0);
@@ -1230,6 +1430,7 @@ function setObject(i) {
   sp.value = state.spacing;
   var cell = obj.w * obj.sheetScale;
   sheetCanvas.width = obj.w * obj.count; sheetCanvas.height = obj.h;
+  paintSheet();
   sheetCanvas.style.width = (cell * obj.count) + "px";
   sheetCanvas.style.height = (obj.h * obj.sheetScale) + "px";
   var ticks = $("ticks");
@@ -1243,11 +1444,18 @@ function setObject(i) {
   }
   $("sheetHint").textContent = obj.count + " slices of " + obj.w + " x " + obj.h +
     " px in one row, ground slice on the left, top slice on the right. " + obj.note + " Placeholder art, drawn in code.";
+  var moves = [];
+  if (sheet.frames) moves.push(sheet.frames.length + " redrawn frames");
+  if (sheet.parts) moves.push(sheet.parts.length + (sheet.parts.length === 1 ? " moving part" : " moving parts"));
+  if (sheet.blink) moves.push("blinking lamps");
+  if (sheet.bob) moves.push("a hover bob");
+  $("animHint").textContent = moves.length ? "Animated with " + moves.join(", ") + "." : "This object has no animation.";
+  $("animate").disabled = !moves.length;
+  kick();
   Array.prototype.forEach.call($("objects").children, function (b, k) {
     b.setAttribute("aria-pressed", k === i ? "true" : "false");
   });
   buildSwatches();
-  paintSheet();
   render();
 }
 
@@ -1257,13 +1465,14 @@ function render() {
   var turn = state.turn * Math.PI / 180;
   HEIGHT = state.light ? heightBuf : null;
   if (HEIGHT) HEIGHT.fill(0);
-  drawStack(buf, sheet, obj.pos[0], obj.pos[1], turn, state.squash, state.spacing);
+  drawStack(buf, sheet, obj.pos[0], obj.pos[1], turn, state.squash, state.spacing, state.time);
   HEIGHT = null;
+  blinkStack(buf, sheet, state.time);
   var b = bounds(buf);
   if (state.outline) outlineStack(buf, [6, 8, 14]);
   if (state.light) lightStack(buf, heightBuf, sheet, state.lightDir, obj.lightScale || 1);
   // ground shadow: the footprint, offset, only where nothing else was drawn
-  drawSlice(buf, sheet, obj.shadowSlice, obj.pos[0] + 3, obj.pos[1] + 3, turn, state.squash, 0, [0, 0, 0, 120]);
+  drawSlice(buf, frameOf(sheet, state.time), obj.shadowSlice, obj.pos[0] + 3, obj.pos[1] + 3, turn, state.squash, 0, [0, 0, 0, 120]);
   vctx.putImageData(frame, 0, 0);
   $("readout").textContent = "covers " + b.w + " x " + b.h + " px";
   $("turn").value = Math.round(state.turn) % 360;
@@ -1273,23 +1482,28 @@ function render() {
   $("lightOut").textContent = state.lightDir + "°";
 }
 
-var last = 0;
+// One loop drives both the spin and the object's own animation. It stops when neither is running.
+var last = 0, ticking = false;
+function running() { return state.spin || (state.animate && sheet && isAnimated(sheet)); }
 function tick(t) {
-  if (state.spin) {
-    var dt = last ? Math.min(0.1, (t - last) / 1000) : 0;
-    state.turn = (state.turn + 30 * dt) % 360;
-    render();
-    last = t;
-    requestAnimationFrame(tick);
-  } else {
-    last = 0;
-  }
+  if (!running()) { last = 0; ticking = false; return; }
+  var dt = last ? Math.min(0.1, (t - last) / 1000) : 0;
+  if (state.spin) state.turn = (state.turn + 30 * dt) % 360;
+  if (state.animate) state.time += dt;
+  render();
+  last = t;
+  requestAnimationFrame(tick);
 }
+function kick() { if (!ticking && running()) { ticking = true; requestAnimationFrame(tick); } }
 function setSpin(on) {
-  var was = state.spin;
   state.spin = on;
   $("spin").setAttribute("aria-pressed", on ? "true" : "false");
-  if (on && !was) requestAnimationFrame(tick);
+  kick();
+}
+function setAnimate(on) {
+  state.animate = on;
+  $("animate").setAttribute("aria-pressed", on ? "true" : "false");
+  kick();
 }
 
 $("turn").addEventListener("input", function (e) { setSpin(false); state.turn = +e.target.value; render(); });
@@ -1299,6 +1513,7 @@ $("outline").addEventListener("change", function (e) { state.outline = e.target.
 $("light").addEventListener("change", function (e) { state.light = e.target.checked; render(); });
 $("lightDir").addEventListener("input", function (e) { state.lightDir = +e.target.value; render(); });
 $("spin").addEventListener("click", function () { setSpin(!state.spin); });
+$("animate").addEventListener("click", function () { setAnimate(!state.animate); });
 $("reset").addEventListener("click", function () {
   setSpin(false);
   state.turn = 0; state.squash = 0.75; state.spacing = 1; state.outline = true; state.light = true; state.lightDir = 315;
@@ -1338,8 +1553,8 @@ OBJECTS.forEach(function (o, i) {
 });
 
 $("spin").setAttribute("aria-pressed", state.spin ? "true" : "false");
+$("animate").setAttribute("aria-pressed", state.animate ? "true" : "false");
 setObject(0);
-if (state.spin) requestAnimationFrame(tick);
 </script>
 </body>
 </html>

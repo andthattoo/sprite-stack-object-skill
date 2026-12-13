@@ -1,6 +1,6 @@
 ---
 name: "sprite-stack-object"
-description: "Build a sprite-stacked pixel art object (car, building, ship, prop) as a code-drawn slice sheet and show it in a turnable, lit browser viewer. Use when asked to make, preview, light or add a sprite stack object, at any size from a 24 px car to a 300 px ship."
+description: "Build a sprite-stacked pixel art object (car, building, ship, walker, prop) as a code-drawn slice sheet and show it in a turnable, lit browser viewer, with optional animation (moving parts, walk frames, blinking lamps). Use when asked to make, preview, light, animate or add a sprite stack object, at any size from a 24 px car to a 300 px ship."
 ---
 
 # Sprite stack object
@@ -9,8 +9,9 @@ Make a 3D-looking pixel object from flat slices drawn in code, and show it in a 
 
 Files in this skill:
 
-- `examples/sprite-stack-viewer.html`: a working viewer with four objects (car, apartment block, gunship, freighter), lighting and the fast renderer. Copy its core and page script instead of retyping them.
+- `examples/sprite-stack-viewer.html`: a working viewer with five objects (car, apartment block, walker, gunship, freighter), lighting, animation and the fast renderer. Copy its core and page script instead of retyping them.
 - `scripts/check.js`: runs every check below on a viewer page and writes a preview PNG per object. `node scripts/check.js <viewer.html> [objectId] [outDir]`.
+- `scripts/gif.js`: writes a looping GIF per object, turning with its animation playing. `node scripts/gif.js <viewer.html> [objectId] [outDir] [--still]`.
 
 ## What sprite stacking is
 
@@ -24,9 +25,9 @@ Files in this skill:
 
 1. Settle the object and its size. If the user already has a viewer artifact from this skill, add the new object to it instead of making a new page (read the page, add a build function and an entry in `OBJECTS`, republish). If the user names a slice size, use it even when the object fills only part of it, and say how much it fills.
 2. Plan the object as a list of height bands before writing code (see "Designing the slices"). For a reference image, read off the top-view outline as half widths along the length, and the side view as heights.
-3. Write a `buildX(scheme)` function that fills a sheet with the helpers below. List the colours that emit light in `S.emissive`.
+3. Write a `buildX(scheme)` function that fills a sheet with the helpers below. List the colours that emit light in `S.emissive`. If the object should move, read "Animation" first: it changes how the object is split into sheets.
 4. Run `scripts/check.js` on the page, then look at the preview PNG it writes once.
-5. Publish the viewer as an HTML artifact (single self-contained page). Tell the user the art is placeholder art drawn in code, the slice size and count, which checks ran, and the frame time for large objects.
+5. Publish the viewer as an HTML artifact (single self-contained page). Tell the user the art is placeholder art drawn in code, the slice size and count, which checks ran, and the frame time for large objects. For an animated object also say how many slices it stores in all. If the user wants something to share, run `scripts/gif.js`.
 
 ## Sizes that work
 
@@ -34,6 +35,7 @@ Files in this skill:
 |---|---|---|---|---|---|---|---|
 | Car | 24 x 43 | 15 | 128 | (64, 76) | 3 | 1 | under 1 ms |
 | Apartment block | 36 x 36 | 56 | 160 | (80, 136) | 2 | 1 | under 1 ms |
+| Walker (legs 14 slices x 8 frames, torso part 36 x 36 x 16) | 44 x 44 | 14 | 128 | (64, 100) | 2 | 1 | under 1 ms |
 | Gunship | 104 x 152 | 48 | 288 | (144, 190) | 2 | 2 | about 4 ms |
 | Freighter | 208 x 304 | 48 | 400 | (200, 236) | 1.5 | 3 | about 10 ms |
 
@@ -43,6 +45,7 @@ For a new object:
 - Doubling the slice size needs about double the slice count, or the object reads as squat.
 - Keep `w * count` under 16384 px: the sheet is one canvas row and some browsers stop there. Use `sheetScale: 1` above about 100 px wide.
 - Aim for a full frame under 16 ms, and treat 33 ms as the limit for the Spin button. `check.js` prints the time.
+- With moving parts the buffer must also hold the tallest part: its start slice plus its count, and its reach from its own centre. `check.js` tests the whole loop.
 
 ## Designing the slices
 
@@ -146,6 +149,7 @@ Two additions make it fast and lightable:
 ```js
 var W, H, COUNT, VIEW;   // slice size, slice count, square buffer size: set from the current object
 var HEIGHT = null;       // optional Uint8Array(VIEW * VIEW), slice index + 1 per drawn pixel
+var ZBASE = 0;           // added to the height drawSlice writes: the slice a moving part starts at
 
 function measureSheet(sheet, w, h, count) {
   var hw = Math.floor(w / 2), hh = Math.floor(h / 2), rad = new Uint16Array(count);
@@ -162,14 +166,14 @@ function measureSheet(sheet, w, h, count) {
   return sheet;
 }
 
-// (px, py): ground point, whole pixels. transform = translate(pos) * translate(0, -lift) * scale(1, squash) * rotate(turn)
+// (px, py): ground point, whole pixels for the body (a moving part passes fractions). transform = translate(pos) * translate(0, -lift) * scale(1, squash) * rotate(turn)
 function drawSlice(buf, sheet, z, px, py, turn, squash, lift, flat) {
   var cos = Math.cos(turn), sin = Math.sin(turn);
   var hw = Math.floor(W / 2), hh = Math.floor(H / 2);
   var R = sheet.rad ? sheet.rad[z] : Math.ceil(Math.sqrt(W * W + H * H) / 2) + 1;
-  var cy = py - lift;
+  var cy = py - lift, data = sheet.data, sw = sheet.width;   // locals: the loop must not look these up per pixel
   var y0 = Math.max(0, Math.floor(cy - R * squash)), y1 = Math.min(VIEW - 1, Math.ceil(cy + R * squash));
-  var x0 = Math.max(0, px - R), x1 = Math.min(VIEW - 1, px + R);
+  var x0 = Math.max(0, Math.floor(px - R)), x1 = Math.min(VIEW - 1, Math.ceil(px + R));
   for (var y = y0; y <= y1; y++) {
     var ey = (y + 0.5 - cy) / squash;
     for (var x = x0; x <= x1; x++) {
@@ -177,31 +181,30 @@ function drawSlice(buf, sheet, z, px, py, turn, squash, lift, flat) {
       var sx = Math.floor(ex * cos + ey * sin + hw);
       var sy = Math.floor(-ex * sin + ey * cos + hh);
       if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
-      var si = (sy * sheet.width + z * W + sx) * 4;
-      if (sheet.data[si + 3] === 0) continue;
+      var si = (sy * sw + z * W + sx) * 4;
+      if (data[si + 3] === 0) continue;
       var di = (y * VIEW + x) * 4;
       if (flat) {            // shadow pass: only where nothing was drawn
         if (buf[di + 3] === 0) { buf[di] = flat[0]; buf[di + 1] = flat[1]; buf[di + 2] = flat[2]; buf[di + 3] = flat[3]; }
       } else {
-        buf[di] = sheet.data[si]; buf[di + 1] = sheet.data[si + 1]; buf[di + 2] = sheet.data[si + 2]; buf[di + 3] = 255;
-        if (HEIGHT) HEIGHT[y * VIEW + x] = z + 1;
+        buf[di] = data[si]; buf[di + 1] = data[si + 1]; buf[di + 2] = data[si + 2]; buf[di + 3] = 255;
+        if (HEIGHT) HEIGHT[y * VIEW + x] = z + 1 + ZBASE;
       }
     }
   }
 }
-function drawStack(buf, sheet, px, py, turn, squash, spacing) {
-  for (var z = 0; z < COUNT; z++) drawSlice(buf, sheet, z, px, py, turn, squash, Math.round(z * spacing), null);
-}
 ```
+
+`drawStack` is in the Animation section: it draws the body and any moving parts together, bottom to top.
 
 Per frame, in this order:
 
 1. Clear the buffer. If lighting is on, set `HEIGHT` to the height buffer and clear it too.
-2. `drawStack`, then set `HEIGHT = null`.
+2. `drawStack` with the time `t`, then set `HEIGHT = null`. Then `blinkStack`.
 3. Measure the bounding box of alpha 255 pixels (for the size readout).
 4. Outline: set every non-opaque pixel with an opaque 4-neighbor to a dark color with alpha 254, so it is not outlined again and the lighting pass can tell it from the hull.
 5. `lightStack` if lighting is on.
-6. Ground shadow: `drawSlice` of a footprint slice at offset (+3, +3), lift 0, flat color `[0, 0, 0, 120]`. Pick the widest slice as `shadowSlice`, not slice 0, when the object stands on gear or a narrow belly.
+6. Ground shadow: `drawSlice` of a footprint slice at offset (+3, +3), lift 0, flat color `[0, 0, 0, 120]`. Pick the widest slice as `shadowSlice`, not slice 0, when the object stands on gear or a narrow belly. Take it from `frameOf(sheet, t)` so the shadow of walking feet moves with them.
 
 ## Lighting
 
@@ -283,19 +286,108 @@ function lightStack(buf, height, sheet, lightDeg, k) {
 
 The pass must not change which pixels are opaque, and must leave lamp pixels untouched. `check.js` verifies both.
 
+## Animation
+
+A fully redrawn animation costs frames x slices. Most motion does not need that. Pick the cheapest kind that does the job, and combine them:
+
+| Motion | How | Extra slices |
+|---|---|---|
+| Turret, radar, rotor, crane arm, door | A moving part: its own small sheet, turned or shifted on top of the body | The part's own slices, once |
+| Hover, bounce | `bob(t)` on the object, or `lift(t)` on a part | None |
+| Beacons, strobes, indicator lamps | `blink`: a lamp colour swapped for a dark one | None |
+| Legs, wings, anything that changes shape | `frames`: the sheet redrawn per frame | frames x slices of that sheet only |
+
+The build function attaches these to the sheet it returns. `t` is seconds.
+
+- **`S.parts = [{ sheet, w, h, count, at: [x, y], z, turn(t), move(t), lift(t) }]`**. `sheet` is a `makeSheet(w, h, count)` of the part alone, with its pivot at the slice centre (between the two middle columns for an even size: 28.5 in a 58 px slice). `at` is where that pivot sits in the body's slice coordinates, `z` the body slice the part starts at. `turn` returns radians relative to the body, `move` returns `[dx, dy]` in slice px, `lift` returns whole slices. All three are optional.
+  - Size the part's slice to hold its longest reach from the pivot in every direction: a turret with 26 px barrels needs at least 54 px, whichever way the barrels point in the sheet.
+  - Leave the part out of the body sheet, but keep its mount there (a turret ring, a mast) so the join reads.
+  - A part may start above the body's last slice, and its lamps light and glow like the body's.
+- **`S.frames = [S, S1, ...]; S.fps = 8`**. Write the changing slices as `function legs(f)` that builds a whole sheet for frame `f`, call it per frame, and take frame 0 as `S`. Put everything that does not change shape in a part, so only the changing slices are redrawn: the walker redraws 14 leg slices 8 times and draws its 16-slice torso once (128 slices stored, against 240 for redrawing all of it). A part's sheet may have `frames` too.
+  - Derive each frame from a phase, `f / frames * 2 * PI`, so the last frame leads back into the first. For a walk: foot offset `A * sin(phase)`, foot raised while it moves forward (`cos(phase) > 0`), the other leg half a cycle later.
+  - 8 frames at 8 a second reads as a walk at this size. 4 is enough for a wing flap.
+- **`S.blink = [{ c, off, period, on, phase }]`**. Colour `c` is drawn as `off` except for the first `on` fraction of each `period` seconds (default 0.5); `phase` (0 to 1) shifts it. Lamps match by exact colour, so a blinking lamp needs a colour no steady lamp uses: a strobe cannot share the nose light's white. Make `off` a dark, non-emissive version of the lamp. If `off` is itself in `emissive` the lamp pulses between two glows.
+- **`S.bob = function (t) { ... }`** returns the px the whole object rises. The ground shadow stays put, which is what sells a hover.
+- **`S.loop`**: seconds after which everything repeats. Choose periods that divide it (a 6 s loop with a 3 s radar, a 1.5 s strobe and a 1 s blinker), write every motion as a function of `t` alone with no stored state, and the loop closes by itself. `check.js` and `gif.js` rely on it.
+
+Movement that eases reads better than constant speed for a turret (`Math.sin(t * Math.PI / 3) * 1.2`); a radar or rotor turns at constant speed.
+
+```js
+function frameOf(s, t) { return s.frames ? s.frames[Math.floor(t * (s.fps || 8) + 1e-6) % s.frames.length] : s; }
+function isAnimated(s) { return !!(s.frames || s.parts || s.blink || s.bob); }
+
+// Call once per built sheet: measures every frame and part, and gathers the parts' lamp colours.
+function prepareSheet(sheet, w, h, count) {
+  var em = (sheet.emissive || []).slice();
+  (sheet.frames || [sheet]).forEach(function (f) { measureSheet(f, w, h, count); });
+  (sheet.parts || []).forEach(function (p) {
+    (p.sheet.frames || [p.sheet]).forEach(function (f) { measureSheet(f, p.w, p.h, p.count); });
+    em = em.concat(p.sheet.emissive || []);
+  });
+  sheet.emissive = em; sheet.emSet = null;
+  return sheet;
+}
+
+// Slices are drawn bottom to top across the body and its parts together, so a part is covered by whatever is above it.
+function drawStack(buf, sheet, px, py, turn, squash, spacing, t) {
+  t = t || 0;
+  var body = frameOf(sheet, t), parts = sheet.parts || [], live = [], top = COUNT, n, z;
+  var cos = Math.cos(turn), sin = Math.sin(turn), bw = W, bh = H, hw = Math.floor(W / 2), hh = Math.floor(H / 2);
+  if (sheet.bob) py -= Math.round(sheet.bob(t));
+  for (n = 0; n < parts.length; n++) {
+    var p = parts[n], m = p.move ? p.move(t) : [0, 0];
+    var dx = p.at[0] + m[0] + 0.5 - hw, dy = p.at[1] + m[1] + 0.5 - hh;
+    var L = { p: p, sheet: frameOf(p.sheet, t), x: px + dx * cos - dy * sin, y: py + (dx * sin + dy * cos) * squash,
+              turn: turn + (p.turn ? p.turn(t) : 0), z: p.z + (p.lift ? Math.round(p.lift(t)) : 0) };
+    live.push(L);
+    top = Math.max(top, L.z + p.count);
+  }
+  for (z = 0; z < top; z++) {
+    var lift = Math.round(z * spacing);
+    if (z < COUNT) drawSlice(buf, body, z, px, py, turn, squash, lift, null);
+    for (n = 0; n < live.length; n++) {
+      var q = live[n], zi = z - q.z;
+      if (zi < 0 || zi >= q.p.count) continue;
+      W = q.p.w; H = q.p.h; ZBASE = q.z;
+      drawSlice(buf, q.sheet, zi, q.x, q.y, q.turn, squash, lift, null);
+      W = bw; H = bh; ZBASE = 0;
+    }
+  }
+}
+
+// Switches blinking lamps off for this frame. Run it after drawStack and before lightStack, so an unlit lamp casts no halo.
+function blinkStack(buf, sheet, t) {
+  var list = sheet.blink || [], map = null, n;
+  for (n = 0; n < list.length; n++) {
+    var b = list[n], ph = ((t / b.period + (b.phase || 0)) % 1 + 1) % 1;
+    if (ph < (b.on === undefined ? 0.5 : b.on)) continue;
+    var c = new Uint8ClampedArray(3); c[0] = b.c[0]; c[1] = b.c[1]; c[2] = b.c[2];   // round the way the sheet does
+    (map = map || {})[c[0] << 16 | c[1] << 8 | c[2]] = b.off;
+  }
+  if (!map) return;
+  for (var i = 0; i < buf.length; i += 4) {
+    if (buf[i + 3] !== 255) continue;
+    var o = map[buf[i] << 16 | buf[i + 1] << 8 | buf[i + 2]];
+    if (o) { buf[i] = o[0]; buf[i + 1] = o[1]; buf[i + 2] = o[2]; }
+  }
+}
+```
+
+`drawStack` swaps `W` and `H` to the part's size while it draws a part's slice, and sets `ZBASE` so the height buffer gets the part's true height. Call `prepareSheet` (not `measureSheet`) on what a build function returns: it measures every frame and part and adds the parts' lamp colours to the sheet's.
+
 ## Viewer page
 
 One self-contained HTML page:
 
 - A square stage with a dark ground grid as CSS background and the canvas on top; a small readout "covers W x H px".
-- Drag on the stage or arrow keys to turn; a Turn slider (0 to 359); Spin (about 30 degrees per second, off when the user prefers reduced motion) and Reset buttons.
+- Drag on the stage or arrow keys to turn; a Turn slider (0 to 359); Spin (about 30 degrees per second, off when the user prefers reduced motion), Animate and Reset buttons. Animate runs the object's own animation, is off for reduced motion and disabled for an object that has none; one line under the buttons says what moves ("8 redrawn frames, 1 moving part, blinking lamps"). One `requestAnimationFrame` loop serves both buttons and stops when neither is on.
 - Squash slider 0.4 to 1, step 0.05, default 0.75. Spacing slider 0 to the object's max, step 0.5, default 1.
 - A checkbox to outline the finished stack, on by default.
 - A "Lighting and glow" checkbox, on by default, and a "Light from" slider (0 to 359, step 5, default 315) with a hint that 0 is the top of the screen.
 - An Object switch when the page holds more than one object, and color scheme swatches for the current object.
 - The slice sheet underneath, scaled 1x to 3x in a horizontally scrolling strip with slice numbers, and a line stating slice count and size.
-- Keep objects in one `OBJECTS` array: `{ id, name, w, h, count, view, pos, maxSpacing, shadowSlice, sheetScale, lightScale, build, paintLabel, note, paints }`. Write it as `var OBJECTS = [` ... `];` so `check.js` can read it. Switching objects sets W, H, COUNT, VIEW, resizes both canvases, allocates the height buffer and rebuilds the sheet with `measureSheet(obj.build(paint), obj.w, obj.h, obj.count)`.
-- Put the sheet helpers, build functions, renderer and `lightStack` between `//CORE-START` and `//CORE-END` comments, free of DOM calls, so Node can test them.
+- Keep objects in one `OBJECTS` array: `{ id, name, w, h, count, view, pos, maxSpacing, shadowSlice, sheetScale, lightScale, build, paintLabel, note, paints }`. Write it as `var OBJECTS = [` ... `];` so `check.js` can read it. Switching objects sets W, H, COUNT, VIEW, resizes both canvases, allocates the height buffer and rebuilds the sheet with `prepareSheet(obj.build(paint), obj.w, obj.h, obj.count)`. `w`, `h` and `count` describe the body sheet; the slice strip shows the body's first frame, so say in `note` what is kept elsewhere.
+- Put the sheet helpers, build functions, renderer, the animation functions and `lightStack` between `//CORE-START` and `//CORE-END` comments, free of DOM calls, so Node can test them.
 
 ## Checks
 
@@ -307,10 +399,11 @@ Run `node scripts/check.js <viewer.html> [objectId] [outDir]`. It parses the pag
 - Turned 90 degrees, the width matches the straight-down height of the footprint.
 - The object stays inside the buffer at max spacing and any turn, with 1 px to spare for the outline.
 - Lighting keeps the silhouette, leaves lamp pixels at full brightness, and both darkens and brightens some of the object.
+- For an animated object (the checks above then run on the body alone, standing still): frames start with the sheet itself and share its size; every part has a sheet of its stated size and a pivot inside the slice; `loop` is set, the picture changes during the loop and is identical one loop later; the object stays inside the buffer through the whole loop at any turn; every blinking colour is drawn somewhere.
 
-It also prints the footprint, filled pixels, colour count, sheet build time and full-frame time, warns when a sheet is over 16384 px wide or `emissive` matches no visible pixel, and writes `<id>.png`: four turns side by side, lit and outlined on a dark ground.
+It also prints the footprint, filled pixels, colour count, sheet build time and full-frame time, warns when a sheet is over 16384 px wide or `emissive` matches no visible pixel, and writes `<id>.png`: four turns side by side, lit and outlined on a dark ground. An animated object also gets `<id>-anim.png`, five moments of its loop at one turn, and a line with the slices it stores in all.
 
-Look at that PNG once. Fix what reads badly (muddy details, parts hidden behind others, a flat silhouette, too much accent colour), rerun the checks, then publish.
+Look at those PNGs once. In the animation strip, check that the moving part is where it should be in every frame and that the frames differ enough to read. Fix what reads badly (muddy details, parts hidden behind others, a flat silhouette, too much accent colour), rerun the checks, then publish.
 
 ## Pitfalls
 
@@ -318,8 +411,12 @@ Look at that PNG once. Fix what reads badly (muddy details, parts hidden behind 
 - An outline drawn per slice, or baked into the sheet, shows as dark speckle inside the body.
 - Fractional ground positions shimmer. Keep the ground point on whole pixels.
 - A stack that never turns should be drawn once and reused as a plain sprite.
+- A part that turns slowly jitters against the body, like any slow turn. Small sways of a few degrees look like noise at this size: move a part by 20 degrees or more, or not at all.
+- Parts are covered only by slices above them. A part that swings under an overhang of the body works; a part that should pass behind a taller neighbour at the same height does not, because there is no depth test within a slice.
+- A blinker that shares its colour with a steady lamp switches both off.
+- Motion kept in variables that add up per frame drifts and never loops. Compute every pose from `t`.
 - A colour shared by a lamp and a non-lamp part makes the non-lamp part glow. Give lamps their own colours.
 - An accent colour on every shoulder, rim and band reads as busy. Keep one stripe and a few panels.
 - A stage buffer that is not a whole fraction of the stage's CSS size shows slightly uneven pixels. It is cosmetic; mention it for large objects.
 - Do not edit a multi-line script with `sed` or a shell heredoc: quoting breaks on backticks and regex literals. Write the file with the editor tools, or patch it from a small Node script saved to disk.
-- If the user wants this in a game engine, the same sheet works: draw each slice as a rotated, vertically scaled, nearest-filtered blit, and sort whole stacks by ground point, never slice by slice. The lighting pass needs a per-pixel height target there, or bake a few light directions.
+- If the user wants this in a game engine, the same sheet works: draw each slice as a rotated, vertically scaled, nearest-filtered blit, and sort whole stacks by ground point, never slice by slice. The lighting pass needs a per-pixel height target there, or bake a few light directions. A moving part is a second stack drawn at the rotated offset of its pivot; interleave its slices with the body's by height, or draw it after the body when it sits on top.
